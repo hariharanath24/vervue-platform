@@ -38,18 +38,41 @@ class Settings:
         self.gemini_timeout_seconds: int = int(os.getenv("GEMINI_TIMEOUT_SECONDS", "45"))
         self.gemini_max_retries: int = int(os.getenv("GEMINI_MAX_RETRIES", "2"))
 
-        # Database settings (SQLite by default, swappable to PostgreSQL)
-        default_db = f"sqlite:///{(BACKEND_DIR / 'vervue.db').as_posix()}"
+        self.is_serverless: bool = bool(
+            os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+        )
+
+        # Writable storage base (Vercel deployment package is read-only outside /tmp)
+        runtime_base = Path("/tmp/vervue") if self.is_serverless else BACKEND_DIR
+
+        # Database settings (prefer managed PostgreSQL via DATABASE_URL in production)
+        default_db = f"sqlite:///{(runtime_base / 'vervue.db').as_posix()}"
         self.database_url: str = _normalize_database_url(
             os.getenv("DATABASE_URL", default_db).strip() or default_db
         )
-
-        # CORS
-        raw_origins = os.getenv(
-            "CORS_ORIGINS",
-            "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173",
+        self.database_backend: str = (
+            "postgresql" if self.database_url.startswith("postgresql") else "sqlite"
         )
-        self.cors_origins: List[str] = [o.strip() for o in raw_origins.split(",") if o.strip()]
+
+        # CORS (avoid defaulting to localhost in serverless production)
+        default_cors = (
+            ""
+            if self.is_serverless
+            else "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173"
+        )
+        raw_origins = os.getenv("CORS_ORIGINS", default_cors)
+        origins: List[str] = [o.strip() for o in raw_origins.split(",") if o.strip()]
+        vercel_url = os.getenv("VERCEL_URL", "").strip()
+        if vercel_url:
+            v_origin = vercel_url if vercel_url.startswith("https://") else f"https://{vercel_url}"
+            if v_origin not in origins:
+                origins.append(v_origin)
+        vercel_prod = os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
+        if vercel_prod:
+            vp_origin = vercel_prod if vercel_prod.startswith("https://") else f"https://{vercel_prod}"
+            if vp_origin not in origins:
+                origins.append(vp_origin)
+        self.cors_origins: List[str] = origins
 
         # File upload constraints
         self.max_upload_size_mb: int = max(1, int(os.getenv("MAX_UPLOAD_SIZE_MB", "10")))
@@ -57,9 +80,9 @@ class Settings:
         self.allowed_resume_extensions: tuple[str, ...] = (".pdf", ".docx", ".txt", ".md")
 
         # Storage directories
-        self.upload_dir: Path = BACKEND_DIR / "uploads"
-        self.project_upload_dir: Path = BACKEND_DIR / "project_uploads"
-        self.report_dir: Path = BACKEND_DIR / "reports"
+        self.upload_dir: Path = runtime_base / "uploads"
+        self.project_upload_dir: Path = runtime_base / "project_uploads"
+        self.report_dir: Path = runtime_base / "reports"
         self.frontend_html_path: Path = PROJECT_ROOT / "vervue_ai.html"
 
         # Project Deep-Dive delayed evaluation configuration (days)

@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
 from app.api import (
     assessments,
@@ -55,15 +55,17 @@ async def _delayed_evaluation_worker() -> None:
 async def lifespan(_app: FastAPI):
     init_db()
     logger.info("VERVUE database initialized.")
-    worker_task = asyncio.create_task(_delayed_evaluation_worker())
+    is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+    worker_task = None if is_serverless else asyncio.create_task(_delayed_evaluation_worker())
     try:
         yield
     finally:
-        worker_task.cancel()
-        try:
-            await worker_task
-        except asyncio.CancelledError:
-            pass
+        if worker_task is not None:
+            worker_task.cancel()
+            try:
+                await worker_task
+            except asyncio.CancelledError:
+                pass
 
 
 def create_app() -> FastAPI:
@@ -102,7 +104,7 @@ def create_app() -> FastAPI:
             content={"detail": "An unexpected server error occurred. Your saved data is safe—please retry."},
         )
 
-    # Health check (never exposes API key)
+    # Health check (never exposes API key or DB credentials)
     @app.get("/api/health", tags=["System"])
     def health_check():
         return {
@@ -111,7 +113,30 @@ def create_app() -> FastAPI:
             "version": settings.app_version,
             "gemini_configured": settings.is_gemini_configured,
             "gemini_model": settings.gemini_model,
+            "database_backend": settings.database_backend,
+            "persistent_storage": settings.database_backend == "postgresql" or not settings.is_serverless,
         }
+
+    # Local dev & FastAPI-hosted runtime config matching Vercel's api/config.js
+    @app.get("/api/config.js", include_in_schema=False)
+    def serve_runtime_config():
+        from urllib.parse import urlparse
+
+        configured = os.getenv("VERVUE_API_BASE_URL", "").strip()
+        if not configured:
+            body = 'window.VERVUE_API_BASE_URL = "";'
+        else:
+            parsed = urlparse(configured)
+            if parsed.scheme != "https" or not parsed.netloc or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+                body = 'window.VERVUE_API_CONFIG_ERROR = "The production API URL must be an HTTPS origin without a path.";'
+            else:
+                origin = f"{parsed.scheme}://{parsed.netloc}"
+                body = f"window.VERVUE_API_BASE_URL = {json.dumps(origin)};"
+        return PlainTextResponse(
+            body,
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/config.js", include_in_schema=False)
     def frontend_runtime_config():

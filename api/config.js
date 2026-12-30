@@ -2,11 +2,11 @@ module.exports = (_request, response) => {
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("Content-Type", "application/javascript; charset=utf-8");
 
-  const configuredUrl = process.env.VERVUE_API_BASE_URL;
+  const configuredUrl = (process.env.VERVUE_API_BASE_URL || "").trim();
+
+  // Default to same-origin when FastAPI is deployed on the same Vercel project.
   if (!configuredUrl) {
-    response.status(200).send(
-      'window.VERVUE_API_CONFIG_ERROR = "The production API URL is not configured.";'
-    );
+    response.status(200).send('window.VERVUE_API_BASE_URL = "";');
     return;
   }
 
